@@ -1,0 +1,472 @@
+{
+  "name": "Union Gas AI Sales Agent - Subtask 1 Workflow v4",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json || {};\nconst body = raw.body || raw;\nconst message = body.message || body.edited_message || {};\n\n// 1. Extract Telegram/WhatsApp Chat ID & User Name\nconst rawChatId = message.chat?.id || message.from?.id || body.sessionId || body.to || \"\";\nconst firstName = message.from?.first_name || message.chat?.first_name || \"\";\nconst lastName = message.from?.last_name || message.chat?.last_name || \"\";\nconst customerName = (firstName + \" \" + lastName).trim() || \"Valued Customer\";\n\n// 2. Extract Message Text & Detect Media Types\nconst text = message.text || message.caption || body.messageText || \"\";\nlet mediaType = \"text\";\nif (message.photo) mediaType = \"IMAGE\";\nelse if (message.video) mediaType = \"VIDEO\";\nelse if (message.voice || message.audio) mediaType = \"AUDIO\";\nelse if (message.document) mediaType = \"DOCUMENT\";\nelse if (message.sticker) mediaType = \"STICKER\";\n\nconst isText = (mediaType === \"text\" && typeof text === 'string' && text.trim().length > 0);\nconst messageType = isText ? 'text' : 'non-text';\n\n// 3. Extract Customer Phone Number if provided (Telegram contact sharing or SG 8-digit mobile regex)\nlet customerPhone = message.contact?.phone_number || body.customerPhone || null;\nif (!customerPhone && text) {\n  // SG mobile numbers typically start with 8 or 9 (8 digits) or +65 prefix\n  const sgPhoneMatch = text.match(/(?:\\+?65\\s?)?([89]\\d{7})\\b/);\n  if (sgPhoneMatch) {\n    customerPhone = '+65' + sgPhoneMatch[1];\n  }\n}\n\n// Fallback to chatId string if no explicit phone number captured yet\nconst effectivePhone = customerPhone || String(rawChatId);\n\nreturn [{\n  json: {\n    sessionId: String(rawChatId),\n    telegramChatId: Number(rawChatId) || rawChatId,\n    customerPhone: effectivePhone,\n    extractedPhone: customerPhone || null,\n    hasExtractedPhone: Boolean(customerPhone),\n    customerName: customerName,\n    messageText: text,\n    mediaType: mediaType,\n    messageType: messageType,\n    receivedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "0285b48a-a181-42f2-a66a-6bfa25d45847",
+      "name": "2. Inbound Message Parser",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.messageType }}",
+                    "rightValue": "text",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Valid Text Message"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.messageType }}",
+                    "rightValue": "non-text",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Invalid Message Type (Image/Video/Audio)"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "172e96e8-9ad5-483d-a289-fc2ee315d2cb",
+      "name": "3. Filter Non-Text Messages",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        448,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const parser = $input.first().json;\nconst text = (parser.messageText || '').trim();\nconst cleanText = text.replace(/[1️⃣2️⃣3️⃣4️⃣5️⃣]/g, m => m[0]).toLowerCase();\n\n// Check for generic greetings\nconst greetingRegex = /^(hi|hello|hey|start|\\/start|menu|good morning|good afternoon)/i;\nconst isGreeting = greetingRegex.test(text);\n\n// Check for direct numeric/option selections (1-5 or 1️⃣-5️⃣)\nconst optionMatch = cleanText.match(/^[1-5](\\b|\\.|\\))/);\nconst exactOption = (cleanText === '1' || cleanText === '2' || cleanText === '3' || cleanText === '4' || cleanText === '5') ? cleanText : (optionMatch ? optionMatch[0][0] : null);\n\nlet routeType = 'AI_AGENT'; // Default fallback to Gemini LLM\nlet directReply = '';\nlet classifiedIntent = '';\n\nif (isGreeting) {\n  routeType = 'FIXED_GREETING';\n  directReply = `👋 Hi ${parser.customerName}! I am the Union Gas AI Agent. How can I assist you today?\\n\\nHere are the quick options available:\\n1️⃣ New LPG Gas Cylinder Order\\n2️⃣ Repeat Previous Order\\n3️⃣ Check LPG Prices & Delivery Charges\\n4️⃣ Check Order Status\\n5️⃣ Speak to a Customer Service Officer (CSO)\\n\\nPlease reply with your option number (1-5) or type your request directly!`;\n} else if (exactOption) {\n  routeType = 'INSTANT_OPTION';\n  switch (exactOption) {\n    case '1':\n      classifiedIntent = 'NEW_ORDER';\n      directReply = `✅ *Option 1 Selected: New LPG Order*\\n\\nGreat! Let's get your gas cylinder order set up.\\n\\nPlease reply with your *6-digit Singapore postal code and unit number* (e.g., \\`730123 #08-123\\`) to check delivery availability!`;\n    case '2':\n      classifiedIntent = 'REPEAT_ORDER';\n      directReply = `✅ *Option 2 Selected: Repeat Previous Order*\\n\\nAwesome! I can help re-order your previous gas cylinder setup.\\n\\nPlease confirm your delivery postal code or unit number so I can retrieve your last delivery record.`;\n      break;\n    case '3':\n      classifiedIntent = 'PRICING_INQUIRY';\n      directReply = `✅ *Option 3 Selected: LPG Prices & Charges*\\n\\nHere are our standard Union Gas LPG Cylinder prices:\\n• *12kg Cylinder:* $35.00 SGD\\n• *14kg Cylinder:* $41.00 SGD\\n*(Includes GST & standard islandwide delivery)*\\n\\nWould you like to place an order for 12kg or 14kg today?`;\n      break;\n    case '4':\n      classifiedIntent = 'ORDER_STATUS';\n      directReply = `✅ *Option 4 Selected: Order Status*\\n\\nI can check on your active delivery!\\n\\nPlease reply with your *Order Reference ID* or confirm your registered phone number.`;\n      break;\n    case '5':\n      classifiedIntent = 'HUMAN_CSO_ESCALATION';\n      directReply = `✅ *Option 5 Selected: Customer Support*\\n\\nConnecting you to a Union Gas Customer Service Officer (CSO)...\\n\\nOur team will respond shortly. You can also reach our direct support hotline at 📞 *6745 5111*.`;\n      break;\n  }\n}\n\nreturn [{\n  json: {\n    ...parser,\n    routeType: routeType,\n    directReply: directReply,\n    classifiedIntent: classifiedIntent\n  }\n}];"
+      },
+      "id": "6cc6bdfb-0922-421a-aa5d-d98308f02755",
+      "name": "3b. Fast-Path Greeting & Option Router",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        656,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.routeType }}",
+                    "rightValue": "FIXED_GREETING",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Greeting Menu -> Direct Reply"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.routeType }}",
+                    "rightValue": "INSTANT_OPTION",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Instant Option (1-5) -> Direct Reply"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.routeType }}",
+                    "rightValue": "AI_AGENT",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Natural Language Query -> Call Gemini AI Agent"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b1897fc7-211d-4ef6-9d82-1e65c5971bb7",
+      "name": "3c. Route Execution Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        880,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const parserData = $input.first().json;\nreturn {\n  json: {\n    messaging_product: 'telegram',\n    chatId: parserData.telegramChatId || parserData.sessionId,\n    to: parserData.customerPhone,\n    text: parserData.directReply,\n    subtaskCompleted: 'SUBTASK_1_FASTPATH'\n  }\n};"
+      },
+      "id": "89393b09-ac87-4161-b5d7-c83fe38858cf",
+      "name": "3d. Fast-Path Response Formatter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const parserData = $input.first().json;\nconst mediaType = parserData.mediaType || 'media';\nconst customerName = parserData.customerName || 'Customer';\n\nconst errorMessage = `⚠️ *Invalid Message Type Detected*\\n\\nHi ${customerName}! I am the Union Gas AI Agent. Currently, I can only process text-based messages.\\n\\n❌ *Received:* ${mediaType} file\\n✅ *Supported:* Plain text or numeric option selections (1-5)\\n\\nPlease type your enquiry or reply with an option number so I can assist you!`;\n\nreturn {\n  json: {\n    messaging_product: 'telegram',\n    chatId: parserData.telegramChatId || parserData.sessionId,\n    to: parserData.customerPhone,\n    text: errorMessage,\n    subtaskCompleted: 'SUBTASK_1_ERROR_CHECK'\n  }\n};"
+      },
+      "id": "c05788cb-1c58-49bf-be0a-58427afffc4e",
+      "name": "3e. Non-Text Error Responder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        656,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.messageText }}",
+        "options": {
+          "systemMessage": "You are the LLM Sales Agent for Union Gas (Singapore). You are executing Subtask 1: Receive and understand natural language inquiries.\n\nYOUR SUBTASK 1 OBJECTIVES:\n1. Greet the customer professionally: \"Hi, I am the Union Gas AI Agent. How can I assist you today.\"\n2. Determine customer intent from natural language text:\n   - NEW_ORDER / REPEAT_ORDER: Wants LPG gas cylinder supply.\n   - PRICING_INQUIRY: Asks about cylinder prices (12kg @ $35.00 SGD, 14kg @ $41.00 SGD) or delivery.\n   - ORDER_STATUS: Asks about active order delivery status.\n   - HUMAN_CSO_ESCALATION: Requests human agent support.\n3. Phone Number Context:\n   - If the customer shares their phone number, acknowledge it and map it to their active session profile.\n4. Guidelines:\n   - Ask ONE clear question at a time.\n   - Use SGD ($) currency formatting.\n   - Never invent prices or status."
+        }
+      },
+      "id": "240133a2-4922-4474-9887-d16adf8c36d6",
+      "name": "4. Subtask 1 AI Intent Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.6,
+      "position": [
+        1120,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "id": "022bd1b9-93a5-4546-8cbb-69d6cbedf7e1",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1056,
+        448
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "SF57TYACXUYOEsCe",
+          "name": "Google Gemini(PaLM) Api account 242"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "d5a39ad9-bb0e-4f64-bfe0-207b73c71a3c",
+      "name": "Customer Session Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.2,
+      "position": [
+        1216,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const agentOutput = $input.first().json.output || 'Hi, I am the Union Gas AI Agent. How can I assist you today?';\nconst parserData = $('2. Inbound Message Parser').first().json;\n\nreturn {\n  json: {\n    messaging_product: 'telegram',\n    chatId: parserData.telegramChatId || parserData.sessionId,\n    to: parserData.customerPhone,\n    text: agentOutput,\n    subtaskCompleted: 'SUBTASK_1_AI_AGENT'\n  }\n};"
+      },
+      "id": "e059860f-3a57-4a22-a227-e669da8b74cc",
+      "name": "5. Response Formatter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ Number($json.chatId) || $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "9ea1d69f-73db-4ac2-81bd-367a68ba9820",
+      "name": "6. Outbound Sender (Telegram / WhatsApp)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.1,
+      "position": [
+        1584,
+        128
+      ],
+      "webhookId": "730e049f-d85d-49a1-bcaa-a390bc5b7924",
+      "credentials": {
+        "telegramApi": {
+          "id": "uq89cmeYQAmolz4O",
+          "name": "Telegram account 25051185"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        48,
+        208
+      ],
+      "id": "92fd0b4d-ca09-4791-a439-f2e987b843f9",
+      "name": "Telegram Trigger",
+      "webhookId": "8540aa3e-afa2-4678-a5d7-4b97fcf0a828",
+      "credentials": {
+        "telegramApi": {
+          "id": "uq89cmeYQAmolz4O",
+          "name": "Telegram account 25051185"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "2. Inbound Message Parser": {
+      "main": [
+        [
+          {
+            "node": "3. Filter Non-Text Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Filter Non-Text Messages": {
+      "main": [
+        [
+          {
+            "node": "3b. Fast-Path Greeting & Option Router",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "3e. Non-Text Error Responder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3b. Fast-Path Greeting & Option Router": {
+      "main": [
+        [
+          {
+            "node": "3c. Route Execution Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3c. Route Execution Switch": {
+      "main": [
+        [
+          {
+            "node": "3d. Fast-Path Response Formatter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "3d. Fast-Path Response Formatter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "4. Subtask 1 AI Intent Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3d. Fast-Path Response Formatter": {
+      "main": [
+        [
+          {
+            "node": "6. Outbound Sender (Telegram / WhatsApp)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3e. Non-Text Error Responder": {
+      "main": [
+        [
+          {
+            "node": "6. Outbound Sender (Telegram / WhatsApp)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "4. Subtask 1 AI Intent Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Customer Session Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "4. Subtask 1 AI Intent Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Subtask 1 AI Intent Agent": {
+      "main": [
+        [
+          {
+            "node": "5. Response Formatter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Response Formatter": {
+      "main": [
+        [
+          {
+            "node": "6. Outbound Sender (Telegram / WhatsApp)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "2. Inbound Message Parser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "6ec8136b-2e79-4fc7-908e-93c98516ac2e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "d4ebadb9d95df0efff4e8784a1811953a63bd62f8d7a2a45b7c8f23992108d48"
+  },
+  "nodeGroups": [],
+  "id": "U8BttnpYxno2WSbG",
+  "tags": []
+}
